@@ -19,6 +19,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      LMFPD_GO_CACHE: ${{ runner.temp }}/lmfpd-go-build
+      LMFPD_GO_MODCACHE: ${{ runner.temp }}/lmfpd-go-modules
+      GOTOOLCHAIN: local
     outputs:
       base_sha: ${{ steps.base.outputs.sha }}
       upstream_ref: ${{ steps.metadata.outputs.upstream_ref }}
@@ -40,6 +44,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
       - name: Test trusted sync and publication code without write credentials
         run: |
           mkdir -p /tmp/opencode

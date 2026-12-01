@@ -1,0 +1,4 @@
+{"file":".trellis/spec/backend/lmfpd-auto-sync.md","reason":"Check preserved validation and writer/deployment contracts against the explicitly approved differential-validation change."}
+{"file":".trellis/tasks/11-30-lmfpd-stale-conformance/research/local-validation.md","reason":"Check regression completeness, immutable history, real consecutive updates and preservation on failure."}
+{"file":".trellis/tasks/11-30-lmfpd-stale-conformance/research/upstream-oracle.md","reason":"Confirm reference independence, raw-data provenance, full-field tolerance, SDK dependency bounds and unproven-runtime limits."}
+{"file":".trellis/tasks/11-30-lmfpd-stale-conformance/research/feasibility.md","reason":"Verify implementation preserves measured numerical tolerance, supported golden fixtures and independent execution."}

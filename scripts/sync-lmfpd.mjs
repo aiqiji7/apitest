@@ -21,7 +21,9 @@ import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, r
 import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
-import { validateDetectorBinary, validateBank, validateDetector, prepareOutputs, canonicalAnalysis, compareSemantic, validateConformance } from './lib/lmfpd-sync-validation.mjs'
+import { validateDetectorBinary, validateBank, validateDetector, prepareOutputs, canonicalAnalysis, compareSemantic, validateConformance, classifyConformance, validateReferenceResults, validateCaseInputs } from './lib/lmfpd-sync-validation.mjs'
+import { buildGoReference } from './lib/lmfpd-go-reference.mjs'
+import { referenceCases, validateReferenceCoverage, newModelCases } from './lib/lmfpd-reference-cases.mjs'
 export { validateDetectorBinary, prepareOutputs, canonicalAnalysis, compareSemantic } from './lib/lmfpd-sync-validation.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -79,6 +81,11 @@ The script builds into a temporary directory and publishes only after every
 check passes. It never touches index.html, script.js or styles.css.
 
 Environment:
+  GO_BIN selects the Go executable (default: go on PATH; Go >=1.23, CI 1.26.11).
+  LMFPD_GO_CACHE and LMFPD_GO_MODCACHE optionally reuse task-local build/module
+  caches; otherwise both live in staging. No user Go configuration is used.
+  Normal sync/verify requires Go and immutable upstream SDK/data access.
+  --conformance is a strict static-only offline override, never stale fallback.
   Node 24+ built-in fetch ignores proxy variables unless NODE_USE_ENV_PROXY=1
   is set at process start. Set it when downloading through an HTTP(S) proxy.`)
 }
@@ -148,7 +155,7 @@ function rawUrl(ref, relPath) {
   return `https://raw.githubusercontent.com/${UPSTREAM_REPO}/${ref}/${parts}`
 }
 
-export async function fetchRaw(ref, relPath, fetcher = fetch) {
+export async function fetchRaw(ref, relPath, fetcher = fetch, { maxBytes = 256 * 1024 * 1024 } = {}) {
   // Both transports address the same immutable object. Some networks block raw
   // GitHub while allowing its official contents API; neither uses a moving ref.
   requireSha(ref, 'upstream ref')
@@ -159,7 +166,24 @@ export async function fetchRaw(ref, relPath, fetcher = fetch) {
     try {
       const response = await fetcher(url, { headers: { Accept: 'application/vnd.github.raw+json' }, signal: AbortSignal.timeout(index === 0 ? 15_000 : 60_000) })
       if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText || ''}`)
-      return Buffer.from(await response.arrayBuffer())
+      if (Number(response.headers?.get('content-length')) > maxBytes) throw new Error(`source exceeds ${maxBytes} bytes`)
+      if (!response.body?.getReader) {
+        const bytes = Buffer.from(await response.arrayBuffer())
+        if (bytes.length > maxBytes) throw new Error(`source exceeds ${maxBytes} bytes`)
+        return bytes
+      }
+      const reader = response.body.getReader(), chunks = []
+      let size = 0
+      try {
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) break
+          size += value.length
+          if (size > maxBytes) throw new Error(`source exceeds ${maxBytes} bytes`)
+          chunks.push(Buffer.from(value))
+        }
+      } catch (error) { await reader.cancel().catch(() => {}); throw error }
+      return Buffer.concat(chunks, size)
     } catch (error) {
       errors.push(`GET ${url}: ${error.message}${error.cause?.code ? ` (${error.cause.code})` : ''}`)
     }
@@ -167,13 +191,13 @@ export async function fetchRaw(ref, relPath, fetcher = fetch) {
   throw new Error(errors.join('; '))
 }
 
-export async function readSource(relPath, { upstream, ref }) {
+export async function readSource(relPath, { upstream, ref }, { maxBytes = 256 * 1024 * 1024 } = {}) {
   requireSha(ref, 'upstream ref')
-  if (!upstream) return fetchRaw(ref, relPath)
+  if (!upstream) return fetchRaw(ref, relPath, fetch, { maxBytes })
   try {
     const commit = execFileSync('git', ['-C', upstream, 'rev-parse', '--verify', `${ref}^{commit}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
     if (commit !== ref) throw new Error(`resolved to ${commit}`)
-    return execFileSync('git', ['-C', upstream, 'show', `${ref}:${relPath}`], { maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })
+    return execFileSync('git', ['-C', upstream, 'show', `${ref}:${relPath}`], { maxBuffer: maxBytes, timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] })
   } catch (error) {
     throw new Error(`Cannot prove/read Git commit ${ref}:${relPath} in ${upstream}: ${error.message}`)
   }
@@ -286,7 +310,7 @@ function pass(checks, name, ok, detail = '') {
   return Boolean(ok)
 }
 
-export async function verifyArtifacts(paths, { conformance, expectedVersion = null, allowLegacy = false }) {
+export async function verifyArtifacts(paths, { conformance, expectedVersion = null, allowLegacy = false, reference = null, additionalInputs = null }) {
   const checks = []
   const rows = []
   let info = null
@@ -318,8 +342,30 @@ export async function verifyArtifacts(paths, { conformance, expectedVersion = nu
     check('bundle upstream ref binding', bundleBytes.toString('utf8').includes(`Bundled from ${UPSTREAM_REPO} @ ${v.upstream_ref}`))
     current = 'conformance snapshot binding'
     const suite = JSON.parse(conformance.bytes.toString('utf8'))
-    validateConformance(suite, bank, independentlyDecoded)
-    check(current, true, `${suite.cases.length} nonempty same-snapshot cases`)
+    let cases = suite.cases, referenceResult = null, provenance = null, mode = 'static-override'
+    if (reference) {
+      const classification = classifyConformance(suite, bank, independentlyDecoded)
+      mode = classification.mode
+      check(current, true, `${mode}: ${suite.cases.length} original cases; expected answers unchanged`)
+      current = 'independent Go reference'
+      cases = referenceCases(suite)
+      if (additionalInputs) cases.push(...await additionalInputs({ suite, bank, detector: independentlyDecoded, version: v }))
+      validateCaseInputs(cases)
+      const inputBefore = JSON.stringify(cases)
+      const referenceInputs = structuredClone(cases)
+      const evidence = await reference({ bank, detector: independentlyDecoded, version: v, cases: referenceInputs })
+      check('reference input identity', JSON.stringify(referenceInputs) === inputBefore, 'reference received the original raw case inputs')
+      current = 'independent Go reference'
+      referenceResult = validateReferenceResults(evidence.result, cases, bank, independentlyDecoded)
+      validateReferenceCoverage(referenceResult)
+      provenance = evidence.provenance
+      if (mode === 'static-current') for (const [i, item] of suite.cases.entries()) compareSemantic(referenceResult.cases[i].analysis, item.expected, `official-golden/${item.name}`)
+      check('independent Go reference', true, `${cases.length} complete independently computed cases; ${mode}`)
+      console.log(`Reference evidence: ${JSON.stringify({ mode, ...provenance })}`)
+    } else {
+      validateConformance(suite, bank, independentlyDecoded)
+      check(current, true, `${suite.cases.length} nonempty same-snapshot cases (strict static override)`)
+    }
     current = 'bundle exports'
     const api = loadLmfpdBundle(paths.bundle)
     const exported = ['generateChallenges', 'parseNumbers', 'decodeDetector', 'analyzeSharedOutputs']
@@ -332,18 +378,19 @@ export async function verifyArtifacts(paths, { conformance, expectedVersion = nu
     const detector = api.decodeDetector(detectorBytes)
     compareSemantic(detector, independentlyDecoded, 'decodedDetector')
     check(current, true)
-    for (const item of suite.cases) {
+    for (const [index, item] of cases.entries()) {
+      const expected = referenceResult ? referenceResult.cases[index].analysis : item.expected
       let actual
       try {
         const outputs = prepareOutputs(item.outputs, item.strict, api)
         actual = canonicalAnalysis(api.analyzeSharedOutputs(outputs, bank, detector, { allowPartial: !item.strict }))
-        compareSemantic(actual, item.expected)
-        rows.push({ name: item.name, expected: item.expected.decision, actual: actual.decision, detail: `all fields, ${actual.results.length} ranked entries`, ok: true })
+        compareSemantic(actual, expected, item.name)
+        rows.push({ name: item.name, expected: expected.decision, actual: actual.decision, detail: `all fields, ${actual.results.length} ranked entries`, ok: true })
       } catch (error) {
-        rows.push({ name: item.name, expected: item.expected.decision, actual: actual?.decision ?? 'threw', detail: error.message, ok: false })
+        rows.push({ name: item.name, expected: expected.decision, actual: actual?.decision ?? 'threw', detail: error.message, ok: false })
       }
     }
-    info = { builtAt: bank.built_at, modelCount: bank.model_count, detectorSha, modelsSha, bundleSha, licenseSha, conformance: conformance.origin }
+    info = { builtAt: bank.built_at, modelCount: bank.model_count, detectorSha, modelsSha, bundleSha, licenseSha, conformance: conformance.origin, mode, reference: provenance }
   } catch (error) {
     pass(checks, current, false, error.message)
   }
@@ -475,7 +522,7 @@ async function publishLocal(staged, dest, stage) {
   }
 }
 
-export async function sync(options, { root = ROOT, build = buildBundle } = {}) {
+export async function sync(options, { root = ROOT, build = buildBundle, reference = buildGoReference } = {}) {
   await validateDestinations(options, root)
   const baseline = artifactPaths(root)
   const currentVersion = JSON.parse(await readFile(baseline.version, 'utf8'))
@@ -496,10 +543,14 @@ export async function sync(options, { root = ROOT, build = buildBundle } = {}) {
     ])
     const bank = JSON.parse(bankBytes.toString('utf8'))
     const models = buildModels(bank)
-    // Reject stale fixtures and malformed data before running any candidate code.
+    // Reject malformed/mixed/future suites before executing either implementation.
     const detector = validateDetectorBinary(detectorBytes)
     validateDetector(detector, models)
-    validateConformance(JSON.parse(conformance.bytes.toString('utf8')), models, detector)
+    if (bank.reference_sha256 !== undefined && bank.reference_sha256 !== detector.source_reference_sha256) throw new Error('Raw bank/detector reference SHA-256 binding mismatch.')
+    const suite = JSON.parse(conformance.bytes.toString('utf8'))
+    if (options.conformance) validateConformance(suite, models, detector)
+    else classifyConformance(suite, models, detector)
+    const extraCases = options.conformance ? [] : await newModelCases(suite, bank, detector, source, readSource)
     const sourceDir = path.join(stage, 'src')
     await mkdir(sourceDir, { recursive: true })
     await stageSources(sourceDir, source)
@@ -527,7 +578,10 @@ export async function sync(options, { root = ROOT, build = buildBundle } = {}) {
     }
     await writeFile(staged.version, `${JSON.stringify(version, null, 2)}\n`)
 
-    const result = await verifyArtifacts(staged, { conformance, expectedVersion: version })
+    const result = await verifyArtifacts(staged, { conformance, expectedVersion: version,
+      reference: options.conformance ? null : async ({ cases }) => reference({ stage, source, readSource, bankBytes, detectorBytes, bank, detector, cases }),
+      additionalInputs: options.conformance ? null : async () => extraCases,
+    })
     printReport(result)
     if (!result.ok) {
       throw new Error('Verification failed; nothing was published.')
@@ -551,8 +605,8 @@ export async function sync(options, { root = ROOT, build = buildBundle } = {}) {
   }
 }
 
-async function verifyOnly(options) {
-  const paths = artifactPaths(options.artifactRoot ?? ROOT)
+export async function verifyOnly(options, { root = ROOT, reference = buildGoReference } = {}) {
+  const paths = artifactPaths(options.artifactRoot ?? root)
   let version
   try {
     version = JSON.parse(await readFile(paths.version, 'utf8'))
@@ -570,10 +624,34 @@ async function verifyOnly(options) {
 
   console.log(`Verifying committed snapshot: ${UPSTREAM_REPO} @ ${ref}`)
   const conformance = await loadConformance({ upstream: options.upstream, ref, conformance: options.conformance })
-  const result = await verifyArtifacts(paths, { conformance, expectedVersion: version, allowLegacy: true })
-  printReport(result)
-  if (!result.ok) throw new Error('Committed snapshot failed verification.')
-  console.log(`\nSnapshot is valid: ${result.info.modelCount} models, built_at ${result.info.builtAt}`)
+  let stage
+  let raw
+  const source = { upstream: options.upstream, ref }
+  try {
+    const result = await verifyArtifacts(paths, { conformance, expectedVersion: version, allowLegacy: true,
+      additionalInputs: options.conformance ? null : async ({ suite, bank: models, detector }) => {
+        // Manifest, all hashes, format and suite are checked before raw acquisition
+        // or reference execution. The manifest pins this read-only verification.
+        const [bankBytes, detectorBytes] = await Promise.all([readSource('data/unified_bank.json', source), readSource('data/shared_detector.bin', source)])
+        const bank = JSON.parse(bankBytes)
+        compareSemantic(buildModels(bank), models, 'immutable raw bank/slim metadata')
+        if (bank.reference_sha256 !== undefined && bank.reference_sha256 !== detector.source_reference_sha256) throw new Error('Raw bank/detector reference SHA-256 binding mismatch.')
+        if (sha256(detectorBytes) !== version.detector_sha256) throw new Error('Immutable raw detector bytes do not match manifest SHA-256.')
+        compareSemantic(validateDetectorBinary(detectorBytes), detector, 'immutable raw detector')
+        stage = await mkdtemp('/tmp/opencode/lmfpd-verify-')
+        raw = { bankBytes, detectorBytes, bank, detector }
+        return newModelCases(suite, bank, detector, source, readSource)
+      },
+      reference: options.conformance ? null : async ({ cases }) => reference({ stage, source, readSource, ...raw, cases }),
+    })
+    printReport(result)
+    if (!result.ok) throw new Error('Committed snapshot failed verification.')
+    console.log(`\nSnapshot is valid: ${result.info.modelCount} models, built_at ${result.info.builtAt}`)
+    return result
+  } finally {
+    if (stage && options.keepStage) console.error(`Staging directory kept: ${stage}`)
+    else if (stage) await rm(stage, { recursive: true, force: true })
+  }
 }
 
 async function main() {

@@ -165,7 +165,11 @@ export function compareSemantic(actual, expected, key = 'analysis') {
     assert(typeof actual === 'number' && typeof expected === 'number' && Number.isFinite(actual) && Number.isFinite(expected) && Math.abs(actual - expected) <= 1e-9 * Math.max(1, Math.abs(actual), Math.abs(expected)), `${key}: numeric mismatch (${actual} vs ${expected}).`)
   } else if (Array.isArray(actual) || Array.isArray(expected)) {
     assert(Array.isArray(actual) && Array.isArray(expected) && actual.length === expected.length, `${key}: array dimension mismatch.`)
-    actual.forEach((v, i) => compareSemantic(v, expected[i], `${key}[${i}]`))
+    assert(Object.keys(actual).length === actual.length && Object.keys(expected).length === expected.length, `${key}: array keys mismatch.`)
+    for (let i = 0; i < actual.length; i++) {
+      assert(Object.hasOwn(actual, i) && Object.hasOwn(expected, i), `${key}[${i}]: missing array entry.`)
+      compareSemantic(actual[i], expected[i], `${key}[${i}]`)
+    }
   } else if (object(actual) || object(expected)) {
     assert(object(actual) && object(expected), `${key}: object mismatch.`)
     const a = Object.keys(actual).sort(), b = Object.keys(expected).sort()
@@ -177,6 +181,7 @@ export function compareSemantic(actual, expected, key = 'analysis') {
 export function validateConformance(suite, bank, detector) {
   assert(object(suite) && suite.data?.built_at === bank.built_at, `Conformance built_at binding mismatch: ${suite?.data?.built_at} vs ${bank.built_at}.`)
   assert(Array.isArray(suite.cases) && suite.cases.length > 0, 'Conformance cases must be nonempty.')
+  validateCaseInputs(suite.cases)
   const seen = new Set()
   const required = ['decision', 'prediction', 'prediction_name', 'family_prediction', 'family_prediction_name', 'results', 'ranking_score', 'probability', 'probability_status', 'probability_scope', 'calibration', 'used_outputs', 'diagnostics', 'sequence', 'method', 'model_version', 'evidence']
   for (const item of suite.cases) {
@@ -194,4 +199,137 @@ export function validateConformance(suite, bank, detector) {
     // Validates numeric finiteness even before the candidate analyzer executes.
     compareSemantic(item.expected, item.expected, `${item.name}.expected`)
   }
+}
+
+const ANALYSIS_KEYS = 'decision prediction prediction_name family_prediction family_prediction_name results ranking_score probability probability_status probability_scope calibration used_outputs diagnostics sequence method model_version evidence'.split(' ')
+function keys(value, required, label) {
+  assert(object(value) && Object.keys(value).sort().join(',') === [...required].sort().join(','), `${label}: invalid keys/schema.`)
+}
+
+export function validateCaseInputs(cases) {
+  assert(Array.isArray(cases) && cases.length > 0 && cases.length <= 128, 'Conformance cases must be nonempty and bounded (128).')
+  const names = new Set()
+  for (const item of cases) {
+    assert(typeof item?.name === 'string' && item.name.length > 0 && item.name.length <= 160 && !names.has(item.name), 'Invalid/duplicate conformance case name.')
+    names.add(item.name)
+    assert(typeof item.strict === 'boolean', `${item.name}: strict must be boolean.`)
+    assert(Array.isArray(item.outputs) && item.outputs.length >= 1 && item.outputs.length <= 3, `${item.name}: expected one to three outputs.`)
+    for (const output of item.outputs) {
+      keys(output, ['text', 'expected_count'], `${item.name}.output`)
+      assert(typeof output.text === 'string' && Buffer.byteLength(output.text) <= 256 * 1024 && Number.isSafeInteger(output.expected_count) && output.expected_count > 0, `${item.name}: invalid text/expected_count.`)
+    }
+  }
+}
+
+/** Validate the public SDK shape without deriving any score or expected answer. */
+export function validateAnalysis(a, item, label = item.name) {
+  keys(a, ANALYSIS_KEYS, label)
+  compareSemantic(a, a, label)
+  assert(['scored', 'partial', 'unscorable', 'not_model'].includes(a.decision), `${label}: invalid decision.`)
+  for (const k of ['prediction', 'prediction_name', 'family_prediction', 'family_prediction_name', 'method']) assert(typeof a[k] === 'string', `${label}: invalid ${k}.`)
+  keys(a.model_version, ['base_sha256'], `${label}.model_version`)
+  assert(hash(a.model_version.base_sha256), `${label}: invalid base_sha256 binding.`)
+  assert(Number.isSafeInteger(a.used_outputs) && a.used_outputs >= 0 && a.used_outputs <= item.outputs.length, `${label}: invalid used_outputs.`)
+  assert(Array.isArray(a.diagnostics) && a.diagnostics.length === item.outputs.length, `${label}: diagnostics count mismatch.`)
+  a.diagnostics.forEach((d, i) => {
+    keys(d, ['index', 'parsed_numbers', 'minimum_numbers', 'accepted', 'raw_out_of_range_count'], `${label}.diagnostics`)
+    assert(d.index === i && typeof d.accepted === 'boolean', `${label}: invalid diagnostic index/accepted.`)
+    for (const k of ['parsed_numbers', 'minimum_numbers', 'raw_out_of_range_count']) assert(Number.isSafeInteger(d[k]) && d[k] >= 0, `${label}: invalid diagnostic ${k}.`)
+    assert(d.minimum_numbers === Math.max(80, Math.ceil(item.outputs[i].expected_count * .55)) && d.accepted === (d.parsed_numbers >= d.minimum_numbers), `${label}: inconsistent diagnostic acceptance/minimum.`)
+  })
+  assert(a.diagnostics.filter(d => d.accepted).length === a.used_outputs, `${label}: diagnostic/used_outputs mismatch.`)
+  assert(Array.isArray(a.results), `${label}: invalid results.`)
+  const ranked = a.decision === 'scored' || a.decision === 'partial'
+  assert(ranked ? a.results.length > 0 : a.results.length === 0, `${label}: decision/results mismatch.`)
+  const ids = new Set()
+  for (const r of a.results) {
+    keys(r, ['model', 'display_name', 'family', 'family_name', 'score', 'probability'], `${label}.result`)
+    for (const k of ['model', 'display_name', 'family', 'family_name']) assert(typeof r[k] === 'string' && r[k].length > 0, `${label}: invalid result ${k}.`)
+    assert(!ids.has(r.model), `${label}: duplicate ranked model.`); ids.add(r.model)
+    assert(Number.isFinite(r.score) && (r.probability === null || Number.isFinite(r.probability) && r.probability >= 0 && r.probability <= 1), `${label}: invalid result score/probability.`)
+  }
+  for (let i = 1; i < a.results.length; i++) assert(a.results[i - 1].score >= a.results[i].score, `${label}: ranking score order mismatch.`)
+  if (ranked) {
+    const first = a.results[0]
+    assert(a.prediction === first.model && a.prediction_name === first.display_name && a.family_prediction === first.family && a.family_prediction_name === first.family_name && Number.isFinite(a.ranking_score), `${label}: prediction/ranking mismatch.`)
+    compareSemantic(a.ranking_score, first.score, `${label}.top ranking score`)
+    compareSemantic(a.probability, first.probability, `${label}.top probability`)
+  }
+  else assert(a.ranking_score === null && a.probability === null, `${label}: unranked score/probability.`)
+  assert(a.probability === null || Number.isFinite(a.probability) && a.probability >= 0 && a.probability <= 1, `${label}: invalid probability.`)
+  assert(['unavailable', 'reference_calibrated'].includes(a.probability_status) && (a.probability_scope === null || a.probability_scope === 'reference-closed-set'), `${label}: invalid probability status/scope.`)
+  if (a.probability_status === 'unavailable') assert(a.probability === null && a.probability_scope === null && a.calibration === null && a.results.every(r => r.probability === null), `${label}: inconsistent unavailable probabilities.`)
+  else assert(a.decision === 'scored' && a.probability !== null && a.probability_scope === 'reference-closed-set' && a.calibration !== null && a.results.every(r => r.probability !== null), `${label}: inconsistent calibrated probabilities.`)
+  if (a.calibration !== null) {
+    keys(a.calibration, ['method', 'run', 'tau', 'sha256'], `${label}.calibration`)
+    assert(a.calibration.method === 'ranking-temperature' && typeof a.calibration.run === 'string' && a.calibration.run.length > 0 && Number.isFinite(a.calibration.tau) && a.calibration.tau > 0 && (a.calibration.sha256 === null || hash(a.calibration.sha256)), `${label}: invalid calibration.`)
+  }
+  if (a.sequence !== null) {
+    keys(a.sequence, ['autocorrelation', 'small_step_share', 'model_like'], `${label}.sequence`)
+    assert(Number.isFinite(a.sequence.autocorrelation) && Number.isFinite(a.sequence.small_step_share) && typeof a.sequence.model_like === 'boolean', `${label}: invalid sequence.`)
+  }
+  keys(a.evidence, ['insufficient', 'label', 'reason', 'threshold', 'method'], `${label}.evidence`)
+  assert(typeof a.evidence.insufficient === 'boolean' && a.evidence.threshold === null && ['label', 'reason', 'method'].every(k => typeof a.evidence[k] === 'string'), `${label}: invalid evidence.`)
+}
+
+/** Only a fully coherent, strictly older snapshot may supply inputs alone. */
+export function classifyConformance(suite, bank, detector) {
+  keys(suite, ['data', 'cases'], 'Conformance')
+  keys(suite.data, ['built_at'], 'Conformance data')
+  assert(typeof suite.data.built_at === 'string' && Number.isFinite(Date.parse(suite.data.built_at)), 'Conformance built_at binding is invalid.')
+  validateCaseInputs(suite.cases)
+  // This independently retained baseline is an input-coverage floor. Additional
+  // upstream cases are welcome; accidentally deleting/renaming a golden case
+  // requires a deliberate review rather than silently reducing the gate.
+  const names = new Set(suite.cases.map(c => c.name))
+  for (const name of ['scored-claude-haiku-4.5', 'scored-claude-sonnet-4.6', 'scored-claude-sonnet-5', 'scored-claude-opus-4.6', 'scored-claude-opus-4.7', 'scored-claude-opus-4.8', 'partial-two', 'partial-one', 'truncated', 'strict-two', 'unscorable-short', 'not-model-sorted']) assert(names.has(name), `Conformance missing required case ${name}.`)
+  let base = null, models = null, modelMetadata = null, calibration = undefined
+  const decisions = new Set()
+  for (const item of suite.cases) {
+    keys(item, ['name', 'strict', 'outputs', 'expected'], item.name)
+    const a = item.expected
+    validateAnalysis(a, item)
+    decisions.add(a.decision)
+    base ??= a.model_version.base_sha256
+    assert(a.model_version.base_sha256 === base, `${item.name}: mixed conformance base binding.`)
+    if (a.results.length) {
+      const ids = a.results.map(r => r.model).sort()
+      models ??= ids
+      assert(JSON.stringify(ids) === JSON.stringify(models), `${item.name}: mixed conformance model count/IDs binding.`)
+      const metadata = a.results.map(({ model, display_name, family, family_name }) => ({ model, display_name, family, family_name })).sort((a, b) => a.model.localeCompare(b.model))
+      modelMetadata ??= metadata
+      compareSemantic(metadata, modelMetadata, `${item.name}.model metadata binding`)
+    }
+    if (a.calibration !== null) {
+      calibration ??= a.calibration
+      compareSemantic(a.calibration, calibration, `${item.name}.calibration binding`)
+    }
+  }
+  for (const decision of ['scored', 'partial', 'unscorable', 'not_model']) assert(decisions.has(decision), `Conformance missing required ${decision} cases.`)
+  const currentIds = bank.models.map(m => m.id).sort()
+  const sameModels = JSON.stringify(models) === JSON.stringify(currentIds)
+  if (suite.data.built_at === bank.built_at) {
+    validateConformance(suite, bank, detector)
+    assert(sameModels, 'Conformance current model IDs binding mismatch.')
+    return { mode: 'static-current', cases: suite.cases, modelIds: models }
+  }
+  assert(Date.parse(suite.data.built_at) < Date.parse(bank.built_at), 'Conformance built_at binding is future/inconsistent.')
+  assert(base !== detector.base_sha256, 'Conformance older built_at with current base binding is inconsistent.')
+  return { mode: 'stale-inputs', cases: suite.cases, modelIds: models }
+}
+
+export function validateReferenceResults(result, cases, bank, detector) {
+  keys(result, ['built_at', 'cases'], 'Reference result')
+  assert(result.built_at === bank.built_at, 'Reference built_at binding mismatch.')
+  assert(Array.isArray(result.cases) && result.cases.length === cases.length, 'Reference case count mismatch.')
+  const suite = { data: { built_at: result.built_at }, cases: [] }
+  for (const [i, item] of cases.entries()) {
+    const row = result.cases[i]
+    keys(row, ['name', 'analysis'], 'Reference case')
+    assert(row.name === item.name, `Reference case identity/order mismatch at ${i}.`)
+    validateAnalysis(row.analysis, item, `reference/${item.name}`)
+    suite.cases.push({ ...item, expected: row.analysis })
+  }
+  validateConformance(suite, bank, detector)
+  return result
 }

@@ -19,12 +19,14 @@ const workflow = (name, fn) => test(name, { skip: !YAML_AVAILABLE && 'Existing P
 
 workflow('sync workflow separates read-only candidate, trusted writer, and explicit reusable Pages deployment', async () => {
   const sync = await parseYaml('.github/workflows/sync-lmfpd.yml')
+  assert.deepEqual(Object.keys(sync.on).sort(), ['schedule', 'workflow_dispatch'])
   assert.equal(sync.on.schedule[0].cron, '17 3 * * *')
   assert.ok(Object.hasOwn(sync.on, 'workflow_dispatch'))
   assert.deepEqual(sync.permissions, { contents: 'read' })
   assert.deepEqual(sync.concurrency, { group: 'lmfpd-sync-main', 'cancel-in-progress': 'false' })
   assert.deepEqual(Object.keys(sync.jobs), ['candidate', 'commit', 'deploy'])
   const { candidate, commit, deploy } = sync.jobs
+  assert.equal(candidate.if, "github.ref == 'refs/heads/main'")
   assert.deepEqual(candidate.permissions, { contents: 'read' })
   const checkout = candidate.steps.find((step) => step.uses?.startsWith('actions/checkout@'))
   assert.equal(checkout.with['persist-credentials'], 'false')
@@ -59,6 +61,44 @@ workflow('sync workflow separates read-only candidate, trusted writer, and expli
   // Expressions from data-producing steps must enter shell commands through env.
   for (const job of [candidate, commit]) {
     for (const step of job.steps) assert.doesNotMatch(step.run || '', /\$\{\{/)
+  }
+})
+
+workflow('only the read-only candidate prepares pinned Go with job-local reference caches before tests and build', async () => {
+  const sync = await parseYaml('.github/workflows/sync-lmfpd.yml')
+  const pages = await parseYaml('.github/workflows/static.yml')
+  const { candidate } = sync.jobs
+  const steps = candidate.steps
+  const goSteps = steps.filter(step => step.uses?.startsWith('actions/setup-go@'))
+  assert.equal(goSteps.length, 1)
+  const [go] = goSteps
+  assert.equal(go.uses, 'actions/setup-go@v5')
+  assert.deepEqual(go.with, { 'go-version': '1.26.11', cache: 'false' })
+  assert.equal(go.if, undefined)
+  assert.equal(go['continue-on-error'], undefined)
+  assert.deepEqual(candidate.env, {
+    LMFPD_GO_CACHE: '${{ runner.temp }}/lmfpd-go-build',
+    LMFPD_GO_MODCACHE: '${{ runner.temp }}/lmfpd-go-modules',
+    GOTOOLCHAIN: 'local',
+  })
+  const nodeIndex = steps.findIndex(step => step.uses === 'actions/setup-node@v4')
+  const goIndex = steps.indexOf(go)
+  const testIndex = steps.findIndex(step => step.run?.includes('node --test tests/sync-lmfpd*.test.mjs'))
+  const buildIndex = steps.findIndex(step => step.run?.includes('sync-lmfpd.mjs --latest --artifact-root'))
+  assert.ok(nodeIndex >= 0)
+  assert.equal(goIndex, nodeIndex + 1)
+  assert.ok(goIndex < testIndex && testIndex < buildIndex)
+  for (const step of [steps[testIndex], steps[buildIndex]]) {
+    assert.equal(step.if, undefined)
+    assert.equal(step['continue-on-error'], undefined)
+    assert.ok(!Object.keys(step.env || {}).some(key => /^(?:GO|LMFPD_GO_)/.test(key)),
+      'tests and build must inherit the candidate Go/cache configuration')
+  }
+  assert.ok(!Object.keys(sync.env || {}).some(key => /^(?:GO|LMFPD_GO_)/.test(key)))
+  assert.ok(!Object.keys(pages.env || {}).some(key => /^(?:GO|LMFPD_GO_)/.test(key)))
+  for (const job of [sync.jobs.commit, sync.jobs.deploy, ...Object.values(pages.jobs)]) {
+    assert.doesNotMatch(JSON.stringify(job), /setup-go|LMFPD_GO_|GOTOOLCHAIN|GO_BIN|GOCACHE|GOMODCACHE|\bgo (?:version|env|mod|build|run|test|install)\b/,
+      'writer and Pages jobs must not prepare or execute the Go reference')
   }
 })
 

@@ -124,12 +124,14 @@ test('semantic comparison covers all ranked entries, order, probabilities and un
     a => { a.diagnostics[0].accepted = false }, a => { a.model_version.base_sha256 = 'def' },
     a => { a.extra = true }, a => { a.results[1].extra = true },
     a => { a.results[0].score = NaN }, a => { a.results[0].score = Infinity },
+    a => { delete a.results[1] }, a => { a.results.extra = true },
   ]) {
     const actual = structuredClone(expected)
     mutate(actual)
     assert.throws(() => compareSemantic(actual, expected))
   }
   assert.throws(() => compareSemantic({ x: NaN }, { x: NaN }))
+  assert.throws(() => compareSemantic(Array(2), Array(2)))
   assert.doesNotThrow(() => compareSemantic({ x: 100 + 5e-8 }, { x: 100 }))
   assert.throws(() => compareSemantic({ x: 100 + 2e-7 }, { x: 100 }))
 })
@@ -346,7 +348,9 @@ test('full isolated sync defaults to manifest ref, reads immutable source, and r
   await writeFile(path.join(upstream, 'shared/shared-detector.ts'), 'dirty source that must not be built')
   const first = path.join(base, 'first')
   const firstResult = path.join(base, 'first-result.json')
-  const report = await sync(parseArgs(['--upstream', upstream, '--artifact-root', first, '--result-file', firstResult]), { root, build })
+  // This synthetic source closure deliberately has no Go scorer. Use the
+  // explicit offline golden override, never pretend it is independent evidence.
+  const report = await sync(parseArgs(['--upstream', upstream, '--conformance', FIXTURE, '--artifact-root', first, '--result-file', firstResult]), { root, build })
   assert.deepEqual(report, { upstream_ref: ref, changed: true })
   assert.deepEqual(JSON.parse(await readFile(firstResult)), report)
   const v = JSON.parse(await readFile(artifactPaths(first).version))
@@ -354,10 +358,10 @@ test('full isolated sync defaults to manifest ref, reads immutable source, and r
   assert.match(v.license_sha256, /^[0-9a-f]{64}$/)
   const second = path.join(base, 'second')
   const secondResult = path.join(base, 'second-result.json')
-  assert.deepEqual(await sync(parseArgs(['--upstream', upstream, '--artifact-root', second, '--result-file', secondResult]), { root: first, build }), { upstream_ref: ref, changed: false })
+  assert.deepEqual(await sync(parseArgs(['--upstream', upstream, '--conformance', FIXTURE, '--artifact-root', second, '--result-file', secondResult]), { root: first, build }), { upstream_ref: ref, changed: false })
   assert.equal(await changedArtifacts(artifactPaths(second), artifactPaths(first)), false)
   // Manual no-artifact-root publication still works only after complete validation.
-  assert.deepEqual(await sync(parseArgs(['--upstream', upstream]), { root: first, build }), { upstream_ref: ref, changed: false })
+  assert.deepEqual(await sync(parseArgs(['--upstream', upstream, '--conformance', FIXTURE]), { root: first, build }), { upstream_ref: ref, changed: false })
 })
 
 test('two later snapshots keep the next daily preflight and update working', async t => {
@@ -377,7 +381,7 @@ test('two later snapshots keep the next daily preflight and update working', asy
     const ref = await f.advance(builtAt)
     assert.notEqual(ref, previousRef)
     const candidate = path.join(f.base, `update-${index + 1}`)
-    const report = await sync(parseArgs(['--ref', ref, '--upstream', f.upstream, '--artifact-root', candidate]), { root: checkout, build: f.build })
+    const report = await sync(parseArgs(['--ref', ref, '--upstream', f.upstream, '--conformance', path.join(f.upstream, 'sdk/conformance/analyze.json'), '--artifact-root', candidate]), { root: checkout, build: f.build })
     assert.deepEqual(report, { upstream_ref: ref, changed: true })
     const paths = artifactPaths(candidate)
     const version = JSON.parse(await readFile(paths.version))

@@ -58,21 +58,25 @@
 
 ### 参考库自动更新（维护者）
 
-将相关改动提交并推送到默认分支 `main` 后，Actions 中的 **Sync LMFPD snapshot** 每天按 `17 3 * * *`（UTC 03:17，北京时间 11:17）检查上游，也可在该工作流选择 **Run workflow** 手动运行。启用全自动更新需确认：
+普通 `main` push 仍只触发 Pages 部署，不会主动同步参考库。Actions 中的 **Sync LMFPD snapshot** 每天按 `17 3 * * *`（UTC 03:17，北京时间 11:17）检查上游，也可在该工作流选择 **Run workflow** 手动运行。启用全自动更新需确认：
 
 - 仓库已启用 GitHub Actions，允许同步 job 使用 `contents: write`（仓库 Settings → Actions → General 的 Workflow permissions，以及组织策略需允许）。
 - `main` 分支规则允许 `github-actions[bot]` 正常快进推送；脚本使用普通 push，不会绕过分支保护。
 - Settings → Pages → Source 选择 **GitHub Actions**；若希望部署也全自动，`github-pages` 环境需允许来自 `main` 的部署，且不要求人工审批。
 
-流程只使用仓库自带的 `GITHUB_TOKEN` 和 Pages OIDC，无需个人 PAT 或额外个人密钥。候选算法、数据、MIT 许可和完整 conformance 验收样例必须来自同一完整上游 SHA；全部校验通过后，机器人仅提交五个指纹产物，并显式调用 **Deploy static content to Pages** 部署精确提交。这样也能处理 `GITHUB_TOKEN` 提交不会再次触发 push 工作流的情况。
+流程只使用仓库自带的 `GITHUB_TOKEN` 和 Pages OIDC，无需个人 PAT 或额外个人密钥。候选算法、原始 bank/bin、MIT 许可、conformance suite 和 Go SDK（含 `go.mod` / `go.sum`）均固定到同一完整上游 SHA；新增模型样本需要时也从该 SHA 的固定 `data/unified_reference.jsonl` 路径读取，并校验摘要与 bank/detector 的绑定。默认每次同步均用官方独立 Go 实现对候选做全字段差分：当前快照的官方 expected 必须继续匹配；只有内部一致、时间严格更旧且 detector base 不同的 suite 才能复用输入，旧 expected 不改写，也不充作新快照的官方答案。混合绑定、格式错误、未来时间或当前答案不符均拒绝。
 
-网络、上游样例与数据不配套或其他校验失败时，同步流程不会提交或部署候选，当前站点保留原快照。到 Actions 查看失败步骤日志和运行摘要；其他正常 `main` 提交的部署仍照常执行。五个产物字节均无变化时不创建空提交，但仍会部署已验证的当前快照，以恢复前次部署失败；若校验期间 `main` 已前进，本轮跳过，等待下次定时运行或手动重跑。
+参考 wrapper 仅通过 JSON 传入原始输入，以公开的本地 `Load` / `Analyze` 读取原始数据并计算，不请求模型 API。差分证明跨实现一致性，不保证科学识别准确率或抵御上游算法共有缺陷。Go 仅配置在只读 candidate job：`actions/setup-go@v5` 固定 `1.26.11`、`cache: false`，使用 job 局部缓存并禁用自动工具链下载；有写权限的发布 job 不执行候选或参考实现。
+
+全部校验通过后，机器人仅提交五个指纹产物，并显式调用 **Deploy static content to Pages** 部署精确提交；这也处理了 `GITHUB_TOKEN` 提交不会再次触发 push 工作流的情况。网络、参考执行或语义校验失败时不会提交或部署候选，当前站点保留原快照；合法过期 suite 也必须通过独立验证门禁。到 Actions 查看失败步骤日志和运行摘要；其他正常 `main` 提交的部署仍照常执行。五个产物字节均无变化时不创建空提交，但仍会部署已验证的当前快照，以恢复前次部署失败；若校验期间 `main` 已前进，本轮跳过，等待下次定时运行或手动重跑。
 
 GitHub 定时任务可能延迟，不能保证准点；公开仓库连续 60 天无活动时，定时工作流会被停用，需重新启用。参见官方说明：[定时事件限制](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)、[GITHUB_TOKEN 的触发限制](https://docs.github.com/en/actions/how-tos/writing-workflows/choosing-when-your-workflow-runs/triggering-a-workflow#triggering-a-workflow-from-a-workflow)、[Pages 自定义工作流](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)。
 
 ### 本地同步与回滚
 
-维护脚本使用 Node.js 24、Git 和 npx（打包器固定为 `esbuild@0.28.2`），暂存父目录 `/tmp/opencode` 需已存在。以下前两条命令校验通过后会更新本地五个产物；将 `FULL_UPSTREAM_SHA` 替换为 40 位完整上游 SHA。省略 `--latest` / `--ref` 时，默认重建当前 VERSION 中的上游版本。
+维护脚本使用 Node.js 24、Git、npx（打包器固定为 `esbuild@0.28.2`）和 Go；暂存父目录 `/tmp/opencode` 需已存在。`GO_BIN` 可指定 Go 可执行文件，默认使用 PATH 中的 `go`；接受 amd64 上的稳定 Go >=1.23，实测工具链为 Linux/amd64 Go 1.26.11，CI 固定该版本。子进程固定 `GOTOOLCHAIN=local`，不自动下载工具链；保留同 SHA 的模块/校验和，依赖固定为 `github.com/klauspost/compress v1.18.4`，只读解析并执行校验。
+
+`LMFPD_GO_CACHE` / `LMFPD_GO_MODCACHE` 可指定任务局部构建/模块缓存，默认均位于暂存目录；不要指向用户全局缓存。Go 子进程使用隔离的 HOME、临时目录与 Go 配置，只继承所需 PATH、系统路径及显式代理/证书变量，不继承 GitHub 或模型凭据。通过 HTTP(S) 代理获取上游时，在启动 Node 前设置 `NODE_USE_ENV_PROXY=1`。以下前两条命令校验通过后会更新本地五个产物；将 `FULL_UPSTREAM_SHA` 替换为 40 位完整上游 SHA。省略 `--latest` / `--ref` 时，默认重建当前 VERSION 中的上游版本。
 
 ```bash
 node scripts/sync-lmfpd.mjs --latest
@@ -87,7 +91,9 @@ node scripts/sync-lmfpd.mjs --latest --artifact-root /tmp/opencode/lmfpd-candida
 node scripts/sync-lmfpd.mjs --verify-only --artifact-root /tmp/opencode/lmfpd-candidate
 ```
 
-`--verify-only` 只验证，不发布；默认获取清单 SHA 对应的上游验收样例。`--ref FULL_UPSTREAM_SHA --upstream LOCAL_CHECKOUT` 可从本地上游仓库读取该 SHA 的不可变 Git 对象，工作区改动不会混入；`--conformance FILE` 仅供受控离线样例验证，自动工作流不使用此覆盖项。不得修改 expected 或跳过配套校验来放行候选。
+`--verify-only` 不写生产产物或结果文件；先校验格式、清单和摘要，再对清单 SHA 的原始数据、SDK 和 suite 执行相同独立差分。它仍需对应 Go 工具链、不可变上游来源，以及联网模块获取或已备好的任务局部模块缓存，并会使用临时构建目录。`--ref FULL_UPSTREAM_SHA --upstream LOCAL_CHECKOUT` 可从本地上游仓库读取该 SHA 的不可变 Git 对象，工作区改动不会混入；校验模式下显式 `--ref` 必须与清单一致。
+
+`--conformance FILE` 仅供受控离线静态验证，自动工作流不使用此覆盖项；它要求 expected 与该快照严格配套，不允许过期输入回退。保留历史冻结答案，不得修改 expected、用候选或共享 TypeScript 生成自己的验收答案来放行。来源/输入大小、执行超时及完整维护检查见 [自动同步规范](.trellis/spec/backend/lmfpd-auto-sync.md)；本地验证通过不代表 Actions 或线上 Pages 已成功发布。
 
 需要回滚时，先在 Actions 暂停 **Sync LMFPD snapshot**，再通过普通 `git revert` 或正常恢复提交，将核心、检测器、模型元数据、VERSION 和 LICENSE 五个文件作为配套整体恢复到已验证版本。通过正常 `main` 推送，或手动运行 **Deploy static content to Pages** 重新部署；确认稳定后再启用同步。五个文件的精确路径与校验契约见 [自动同步规范](.trellis/spec/backend/lmfpd-auto-sync.md)。
 
