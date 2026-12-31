@@ -87,7 +87,7 @@ test('reference subprocess fails closed on timeout, nonzero, empty output and ou
 })
 
 test('Go module and checksum gate pins the reviewed dependency closure', () => {
-  const mod = Buffer.from('module github.com/Ikaleio/lm-detector/sdk/go\n\ngo 1.23\n\nrequire github.com/klauspost/compress v1.18.4\n')
+  const mod = Buffer.from('module github.com/Ikaleio/dubias/sdk/go\n\ngo 1.23\n\nrequire github.com/klauspost/compress v1.18.4\n')
   const sum = Buffer.from('github.com/klauspost/compress v1.18.4 h1:RPhnKRAQ4Fh8zU2FY/6ZFDwTVTxgJ/EMydqSTzE9a2c=\ngithub.com/klauspost/compress v1.18.4/go.mod h1:R0h/fSBs8DE4ENlcrlib3PsXS61voFxhIs2DeRhCvJ4=\n')
   assert.doesNotThrow(() => validateGoModule(mod, sum))
   for (const [m, s] of [[Buffer.from(mod.toString().replace('1.18.4', '1.18.5')), sum], [mod, Buffer.from(sum.toString().replace('RPhn', 'wrong'))], [Buffer.from(`${mod}\nreplace github.com/klauspost/compress => /tmp/other`), sum]]) assert.throws(() => validateGoModule(m, s))
@@ -227,7 +227,7 @@ test('default sync accepts a coherent stale candidate with successful reference 
     'data/unified_bank.json': await readFile(paths.models), 'data/shared_detector.bin': await readFile(paths.detector),
     'sdk/conformance/analyze.json': Buffer.from(JSON.stringify(suite)), LICENSE: await readFile(paths.license),
   }
-  for (const name of ['shared-detector.ts', 'positional.ts', 'fingerprint-core.js', 'challenge-browser.js', 'detector-codec.ts', 'types.ts']) files[`shared/${name}`] = Buffer.from('// transport fixture only')
+  for (const name of ['shared-detector.ts', 'positional.ts', 'fingerprint-core.js', 'challenge-browser.js', 'detector-codec.ts', 'rerank.ts', 'rerank-wasm.ts', 'types.ts']) files[`shared/${name}`] = Buffer.from('// transport fixture only')
   for (const [name, bytes] of Object.entries(files)) { await mkdir(path.dirname(path.join(upstream, name)), { recursive: true }); await writeFile(path.join(upstream, name), bytes) }
   const git = args => execFileSync('git', ['-C', upstream, ...args], { encoding: 'utf8' }).trim()
   git(['init', '-q']); git(['add', '.']); git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'transport fixture'])
@@ -285,12 +285,12 @@ test('reference builder stages only fixed-SHA raw inputs and SDK, verifies modul
   // Fake executable tests the orchestration contract only. The real Go build
   // and complete parity were measured separately against the official SHA.
   const stage = await scratch(), go = path.join(stage, 'fake-go')
-  const mod = 'module github.com/Ikaleio/lm-detector/sdk/go\n\ngo 1.23\n\nrequire github.com/klauspost/compress v1.18.4\n'
+  const mod = 'module github.com/Ikaleio/dubias/sdk/go\n\ngo 1.23\n\nrequire github.com/klauspost/compress v1.18.4\n'
   const sum = 'github.com/klauspost/compress v1.18.4 h1:RPhnKRAQ4Fh8zU2FY/6ZFDwTVTxgJ/EMydqSTzE9a2c=\ngithub.com/klauspost/compress v1.18.4/go.mod h1:R0h/fSBs8DE4ENlcrlib3PsXS61voFxhIs2DeRhCvJ4=\n'
   const cases = suite.cases.map(({ name, strict, outputs }) => ({ name, strict, outputs }))
   const analyses = { built_at: bank.built_at, cases: suite.cases.map(c => ({ name: c.name, analysis: c.expected })) }
   const executable = `#!${process.execPath}\nconst fs=require('node:fs');const crypto=require('node:crypto');let text='';process.stdin.on('data',b=>text+=b);process.stdin.on('end',()=>{process.stdout.write(JSON.stringify({...${JSON.stringify(analyses)},input_sha256:crypto.createHash('sha256').update(text).digest('hex')}))});`
-  const code = `#!${process.execPath}\nconst fs=require('node:fs');const args=process.argv.slice(2);fs.appendFileSync('calls.jsonl',JSON.stringify({args,env:process.env})+'\\n');if(args[0]==='version') console.log('go version go1.26.11 linux/amd64');else if(args[0]==='build'){fs.writeFileSync(args[args.indexOf('-o')+1],${JSON.stringify(executable)});fs.chmodSync(args[args.indexOf('-o')+1],0o700)}else if(args[0]==='list')console.log('github.com/Ikaleio/lm-detector/sdk/go\\ngithub.com/klauspost/compress v1.18.4');else if(args[1]==='verify')console.log('all modules verified');else console.log(JSON.stringify({Path:'github.com/klauspost/compress',Version:'v1.18.4',Sum:'h1:RPhnKRAQ4Fh8zU2FY/6ZFDwTVTxgJ/EMydqSTzE9a2c=',GoModSum:'h1:R0h/fSBs8DE4ENlcrlib3PsXS61voFxhIs2DeRhCvJ4='}));`
+  const code = `#!${process.execPath}\nconst fs=require('node:fs');const args=process.argv.slice(2);fs.appendFileSync('calls.jsonl',JSON.stringify({args,env:process.env})+'\\n');if(args[0]==='version') console.log('go version go1.26.11 linux/amd64');else if(args[0]==='build'){fs.writeFileSync(args[args.indexOf('-o')+1],${JSON.stringify(executable)});fs.chmodSync(args[args.indexOf('-o')+1],0o700)}else if(args[0]==='list')console.log('github.com/Ikaleio/dubias/sdk/go\\ngithub.com/klauspost/compress v1.18.4');else if(args[1]==='verify')console.log('all modules verified');else console.log(JSON.stringify({Path:'github.com/klauspost/compress',Version:'v1.18.4',Sum:'h1:RPhnKRAQ4Fh8zU2FY/6ZFDwTVTxgJ/EMydqSTzE9a2c=',GoModSum:'h1:R0h/fSBs8DE4ENlcrlib3PsXS61voFxhIs2DeRhCvJ4='}));`
   await writeFile(go, code); await chmod(go, 0o700)
   const reads = [], source = { ref: 'e'.repeat(40), upstream: '/immutable' }
   const license = await readFile(new URL('supported/assets/vendor/lmfpd/LICENSE', golden))

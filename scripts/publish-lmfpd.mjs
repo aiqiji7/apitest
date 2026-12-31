@@ -14,7 +14,7 @@ export const ARTIFACTS = Object.freeze({
   license: 'assets/vendor/lmfpd/LICENSE',
 })
 
-const UPSTREAM = 'Ikaleio/lm-detector'
+const UPSTREAMS = new Set(['Ikaleio/dubias', 'Ikaleio/lm-detector'])
 const SHA = /^[0-9a-f]{40}$/
 const DIGEST = /^[0-9a-f]{64}$/
 const ALLOWED_FILES = new Set(Object.values(ARTIFACTS))
@@ -89,7 +89,7 @@ export async function validateCandidate(options) {
   const versionBytes = files.get(ARTIFACTS.version)
   requireValue(digest(versionBytes) === versionSha256, 'Candidate VERSION digest differs from the read-only job output.')
   const version = json(versionBytes, 'candidate VERSION manifest')
-  requireValue(version.upstream === UPSTREAM, 'Candidate manifest upstream repository is not approved.')
+  requireValue(UPSTREAMS.has(version.upstream), 'Candidate manifest upstream repository is not approved.')
   requireValue(version.upstream_ref === upstreamRef, 'Candidate manifest upstream ref does not match the validated job.')
   requireValue(version.license === 'MIT', 'Candidate manifest license must be MIT.')
   requireValue(typeof version.built_at === 'string' && version.built_at.length <= 128 &&
@@ -163,7 +163,7 @@ export async function publishCandidate(options) {
     'Trusted checkout must be clean before publication.')
   if (git(repo, 'rev-parse', 'HEAD') !== baseSha || remoteMain(repo) !== baseSha) return stale()
   const currentVersion = json(Buffer.from(git(repo, 'show', `${baseSha}:${ARTIFACTS.version}`)), 'trusted VERSION manifest')
-  requireValue(currentVersion.upstream === UPSTREAM, 'Trusted manifest upstream repository is not approved.')
+  requireValue(UPSTREAMS.has(currentVersion.upstream), 'Trusted manifest upstream repository is not approved.')
   const { files } = await validateCandidate(options)
   // Validate every destination before the first write, including every parent component.
   for (const rel of ALLOWED_DIRS) {

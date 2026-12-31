@@ -29,7 +29,9 @@ export { validateDetectorBinary, prepareOutputs, canonicalAnalysis, compareSeman
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(HERE, '..')
 
-const UPSTREAM_REPO = 'Ikaleio/lm-detector'
+const UPSTREAM_REPO = 'Ikaleio/dubias'
+/** Same repository (id 1368475153) under its previous name; GitHub redirects it. */
+const UPSTREAM_ALIASES = Object.freeze([UPSTREAM_REPO, 'Ikaleio/lm-detector'])
 const ESBUILD_VERSION = '0.28.2'
 const EXPECTED_MINIMUM_VALID_NUMBERS = 80
 const EXPECTED_RECOMMENDED_QUERIES = 3
@@ -51,6 +53,8 @@ const SOURCE_FILES = [
   'shared/fingerprint-core.js',
   'shared/challenge-browser.js',
   'shared/detector-codec.ts',
+  'shared/rerank.ts',
+  'shared/rerank-wasm.ts',
   'shared/types.ts',
 ]
 
@@ -335,11 +339,11 @@ export async function verifyArtifacts(paths, { conformance, expectedVersion = nu
     current = 'VERSION manifest'
     const v = expectedVersion ?? JSON.parse(await readFile(paths.version, 'utf8'))
     requireSha(v.upstream_ref, 'VERSION upstream_ref')
-    check('VERSION upstream and metadata', v.upstream === UPSTREAM_REPO && v.built_at === bank.built_at && v.model_count === bank.model_count && v.license === 'MIT')
+    check('VERSION upstream and metadata', UPSTREAM_ALIASES.includes(v.upstream) && v.built_at === bank.built_at && v.model_count === bank.model_count && v.license === 'MIT')
     check('VERSION detector/models hashes', v.detector_sha256 === detectorSha && v.models_sha256 === modelsSha)
     const legacy = allowLegacy && !Object.hasOwn(v, 'bundle_sha256') && !Object.hasOwn(v, 'license_sha256')
     check('VERSION bundle/license hashes', legacy || (v.bundle_sha256 === bundleSha && v.license_sha256 === licenseSha), legacy ? 'legacy manifest: new hashes absent' : 'both hashes match')
-    check('bundle upstream ref binding', bundleBytes.toString('utf8').includes(`Bundled from ${UPSTREAM_REPO} @ ${v.upstream_ref}`))
+    check('bundle upstream ref binding', UPSTREAM_ALIASES.some(name => bundleBytes.toString('utf8').includes(`Bundled from ${name} @ ${v.upstream_ref}`)))
     current = 'conformance snapshot binding'
     const suite = JSON.parse(conformance.bytes.toString('utf8'))
     let cases = suite.cases, referenceResult = null, provenance = null, mode = 'static-override'

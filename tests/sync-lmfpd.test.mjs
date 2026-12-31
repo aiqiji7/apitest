@@ -65,13 +65,13 @@ test('latest resolves the default branch once and fails closed on API problems',
   }
   assert.equal(await resolveLatest(fetcher), REF)
   assert.deepEqual(urls, [
-    'https://api.github.com/repos/Ikaleio/lm-detector',
-    'https://api.github.com/repos/Ikaleio/lm-detector/commits/release%2Fv2',
+    'https://api.github.com/repos/Ikaleio/dubias',
+    'https://api.github.com/repos/Ikaleio/dubias/commits/release%2Fv2',
   ])
   for (const fetcher of [
     async () => ({ ok: false, status: 503, statusText: 'Unavailable' }),
     async () => ({ ok: true, json: async () => ({}) }),
-    async url => ({ ok: true, json: async () => url.endsWith('lm-detector') ? { default_branch: 'main' } : { sha: 'main' } }),
+    async url => ({ ok: true, json: async () => url.endsWith('dubias') ? { default_branch: 'main' } : { sha: 'main' } }),
     async () => { throw new Error('offline') },
   ]) await assert.rejects(resolveLatest(fetcher))
 })
@@ -85,8 +85,8 @@ test('source transport fallback remains at the exact same SHA and fails on both 
     return { ok: true, arrayBuffer: async () => bytes }
   })
   assert.equal(fetched.toString(), bytes.toString())
-  assert.equal(urls[0], `https://raw.githubusercontent.com/Ikaleio/lm-detector/${REF}/shared/types.ts`)
-  assert.equal(urls[1], `https://api.github.com/repos/Ikaleio/lm-detector/contents/shared/types.ts?ref=${REF}`)
+  assert.equal(urls[0], `https://raw.githubusercontent.com/Ikaleio/dubias/${REF}/shared/types.ts`)
+  assert.equal(urls[1], `https://api.github.com/repos/Ikaleio/dubias/contents/shared/types.ts?ref=${REF}`)
   await assert.rejects(fetchRaw(REF, 'LICENSE', async () => ({ ok: false, status: 404, statusText: 'Not Found' })), /404 Not Found/)
 })
 
@@ -285,7 +285,7 @@ async function localSnapshot() {
     'LICENSE': await readFile(GOLDEN.license),
     'sdk/conformance/analyze.json': (await fixture()).bytes,
   }
-  for (const name of ['shared-detector.ts', 'positional.ts', 'fingerprint-core.js', 'challenge-browser.js', 'detector-codec.ts', 'types.ts']) files[`shared/${name}`] = `// immutable source ${name}\n`
+  for (const name of ['shared-detector.ts', 'positional.ts', 'fingerprint-core.js', 'challenge-browser.js', 'detector-codec.ts', 'rerank.ts', 'rerank-wasm.ts', 'types.ts']) files[`shared/${name}`] = `// immutable source ${name}\n`
   for (const [name, bytes] of Object.entries(files)) {
     await mkdir(path.dirname(path.join(upstream, name)), { recursive: true })
     await writeFile(path.join(upstream, name), bytes)

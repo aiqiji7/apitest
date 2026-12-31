@@ -8,9 +8,10 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 const fail = message => { throw new Error(`Go reference: ${message}`) }
 export const GO_REFERENCE_FILES = Object.freeze([
   'analysis.go', 'challenge.go', 'codec.go', 'data.go', 'features.go',
-  'lmfpd.go', 'ranker.go', 'request.go', 'sample.go', 'templates.json', 'go.mod', 'go.sum',
+  'lmfpd.go', 'ranker.go', 'rerank.go', 'rerank_context.go', 'rerank_sequence.go',
+  'request.go', 'sample.go', 'templates.json', 'go.mod', 'go.sum',
 ])
-const MODULE = 'github.com/Ikaleio/lm-detector/sdk/go'
+const MODULE = 'github.com/Ikaleio/dubias/sdk/go'
 const DEPENDENCY = 'github.com/klauspost/compress v1.18.4'
 const SUM = 'h1:RPhnKRAQ4Fh8zU2FY/6ZFDwTVTxgJ/EMydqSTzE9a2c='
 const MOD_SUM = 'h1:R0h/fSBs8DE4ENlcrlib3PsXS61voFxhIs2DeRhCvJ4='

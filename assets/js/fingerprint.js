@@ -208,7 +208,7 @@
 
   function validateVersion(version) {
     if (!version || typeof version !== 'object' || Array.isArray(version)
-      || version.upstream !== 'Ikaleio/lm-detector' || version.license !== 'MIT'
+      || ['Ikaleio/dubias', 'Ikaleio/lm-detector'].indexOf(version.upstream) < 0 || version.license !== 'MIT'
       || typeof version.upstream_ref !== 'string' || !/^[0-9a-f]{40}$/.test(version.upstream_ref)
       || typeof version.built_at !== 'string' || version.built_at.length > 128
       || !Number.isFinite(Date.parse(version.built_at))
