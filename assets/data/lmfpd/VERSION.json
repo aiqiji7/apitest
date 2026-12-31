@@ -1,11 +1,11 @@
 {
-  "upstream": "Ikaleio/lm-detector",
-  "upstream_ref": "2a26c24c2d41f67e514c7e749476b3216751484a",
-  "built_at": "2026-11-30T14:52:29.340261+00:00",
-  "model_count": 78,
-  "detector_sha256": "81beaaf57268fdda7e099c82f5354f7595aca2d082973361aa0972b45792871b",
-  "models_sha256": "9a254bfc03cf9c3b6ad6e66e2b128d5010afd64140b4e29cd94030a82f49f346",
-  "bundle_sha256": "0711374abbcca83c9c5353d792586a349ae3575927a0af53273beceed23019aa",
+  "upstream": "Ikaleio/dubias",
+  "upstream_ref": "4c8cc81a3c9ca58a08b5129bd63ec5dfa2a5718c",
+  "built_at": "2026-12-30T05:56:00.421Z",
+  "model_count": 90,
+  "detector_sha256": "8e451f3bc4b613892b132ce8dfdff5656d198fc3b1dd89de3c6964ab72e3496f",
+  "models_sha256": "a54b922f9bcad0a9fbf8d294663995d97ad04760f1a91210246e4cea52f111e5",
+  "bundle_sha256": "d28bb95eda544ccaab482c2f1757f5487fe989b8ffa97e0c9b25083e064cd552",
   "license_sha256": "238afb57e498990742f84b9ce6167b4e256ac06104a9938ce953bc41c14bea51",
   "license": "MIT"
 }
