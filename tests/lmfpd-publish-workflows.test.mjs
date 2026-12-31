@@ -76,11 +76,7 @@ workflow('only the read-only candidate prepares pinned Go with job-local referen
   assert.deepEqual(go.with, { 'go-version': '1.26.11', cache: 'false' })
   assert.equal(go.if, undefined)
   assert.equal(go['continue-on-error'], undefined)
-  assert.deepEqual(candidate.env, {
-    LMFPD_GO_CACHE: '${{ runner.temp }}/lmfpd-go-build',
-    LMFPD_GO_MODCACHE: '${{ runner.temp }}/lmfpd-go-modules',
-    GOTOOLCHAIN: 'local',
-  })
+  assert.deepEqual(candidate.env, { GOTOOLCHAIN: 'local' })
   const nodeIndex = steps.findIndex(step => step.uses === 'actions/setup-node@v4')
   const goIndex = steps.indexOf(go)
   const testIndex = steps.findIndex(step => step.run?.includes('node --test tests/sync-lmfpd*.test.mjs'))
@@ -91,8 +87,19 @@ workflow('only the read-only candidate prepares pinned Go with job-local referen
   for (const step of [steps[testIndex], steps[buildIndex]]) {
     assert.equal(step.if, undefined)
     assert.equal(step['continue-on-error'], undefined)
-    assert.ok(!Object.keys(step.env || {}).some(key => /^(?:GO|LMFPD_GO_)/.test(key)),
-      'tests and build must inherit the candidate Go/cache configuration')
+  }
+  // `runner` is not an allowed context in jobs.<job_id>.env, so the Go caches belong to the step that runs Go.
+  assert.deepEqual(steps[buildIndex].env, {
+    ARTIFACT_ROOT: '${{ runner.temp }}/lmfpd-candidate',
+    RESULT_FILE: '${{ runner.temp }}/lmfpd-result.json',
+    LMFPD_GO_CACHE: '${{ runner.temp }}/lmfpd-go-build',
+    LMFPD_GO_MODCACHE: '${{ runner.temp }}/lmfpd-go-modules',
+  })
+  for (const job of Object.values(sync.jobs)) {
+    for (const value of Object.values(job.env || {})) {
+      assert.doesNotMatch(String(value), /\$\{\{\s*runner\./,
+        'runner context is unavailable in jobs.<job_id>.env')
+    }
   }
   assert.ok(!Object.keys(sync.env || {}).some(key => /^(?:GO|LMFPD_GO_)/.test(key)))
   assert.ok(!Object.keys(pages.env || {}).some(key => /^(?:GO|LMFPD_GO_)/.test(key)))

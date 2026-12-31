@@ -20,8 +20,7 @@ jobs:
     permissions:
       contents: read
     env:
-      LMFPD_GO_CACHE: ${{ runner.temp }}/lmfpd-go-build
-      LMFPD_GO_MODCACHE: ${{ runner.temp }}/lmfpd-go-modules
+      # `runner` is unavailable in jobs.<job_id>.env; keep it in step env below.
       GOTOOLCHAIN: local
     outputs:
       base_sha: ${{ steps.base.outputs.sha }}
@@ -56,6 +55,8 @@ jobs:
         env:
           ARTIFACT_ROOT: ${{ runner.temp }}/lmfpd-candidate
           RESULT_FILE: ${{ runner.temp }}/lmfpd-result.json
+          LMFPD_GO_CACHE: ${{ runner.temp }}/lmfpd-go-build
+          LMFPD_GO_MODCACHE: ${{ runner.temp }}/lmfpd-go-modules
         run: node scripts/sync-lmfpd.mjs --latest --artifact-root "$ARTIFACT_ROOT" --result-file "$RESULT_FILE"
       - name: Bind candidate metadata and manifest digest
         id: metadata
