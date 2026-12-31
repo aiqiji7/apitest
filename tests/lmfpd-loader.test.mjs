@@ -141,6 +141,7 @@ function browser(snapshot = fixture(), options = {}) {
   const sandbox = {
     crypto: options.noCrypto ? undefined : (options.crypto || webcrypto), TextDecoder, Uint8Array, AbortController, performance,
     setTimeout, clearTimeout, btoa: text => Buffer.from(text, 'binary').toString('base64'),
+    atob: text => Buffer.from(text, 'base64').toString('binary'),
     document: {
       getElementById: id => elements[id] || null, createElement: tag => new Element(tag),
       createTextNode: text => Object.assign(new Element('text'), { textContent: text }),

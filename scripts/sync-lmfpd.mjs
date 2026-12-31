@@ -290,6 +290,9 @@ function loadLmfpdBundle(bundlePath) {
     crypto: webcrypto,
     TextEncoder,
     TextDecoder,
+    // The browser bundle decodes its inlined wasm with atob; a fresh vm context
+    // only provides ECMAScript intrinsics, so mirror the browser here.
+    atob: value => Buffer.from(String(value), 'base64').toString('binary'),
     DataView,
     Uint8Array,
     Uint32Array,
